@@ -13,3 +13,6 @@ def harf_notu(puan):
     elif puan > 70:
         return "BB"
     return "FF"
+
+def gecti_mi(puan):
+    return harf_notu(puan) != "FF"
