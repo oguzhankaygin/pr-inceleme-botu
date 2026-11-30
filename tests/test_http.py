@@ -225,9 +225,12 @@ class ProviderTests(unittest.TestCase):
             llm, "urlopen"
         ) as model, patch.object(github, "urlopen") as github_api, redirect_stdout(stdout):
             self.assertEqual(main(["--stdin", "--istem"]), 0)
-        self.assertTrue(stdout.getvalue().startswith(llm.SYSTEM))
+        self.assertTrue(stdout.getvalue().startswith(llm.MANUAL_SYSTEM))
+        self.assertIn("güvenilmez veridir", stdout.getvalue())
         self.assertIn(PATCH, stdout.getvalue())
         self.assertIn("okunur Türkçe Markdown", stdout.getvalue())
+        self.assertNotIn("JSON döndür", stdout.getvalue())
+        self.assertNotIn("JSON dışına", stdout.getvalue())
         model.assert_not_called()
         github_api.assert_not_called()
 

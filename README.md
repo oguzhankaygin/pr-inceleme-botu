@@ -46,7 +46,7 @@ Kodu kendi deponuzda tutmayı tercih ederseniz `pr_inceleme/` ve `action.yml` do
 
 ## Anahtarsız kullanım (ücretsiz)
 
-İki API anahtarı da boşsa bot uygun PR'a **Türkçe PR incelemesi — anahtarsız mod** başlıklı bir yorum gönderir ve Action başarıyla tamamlanır. Yorumdaki **Claude istemi (kopyala)** bölümünü açıp istemi [ücretsiz Claude hesabınızda yeni bir sohbete](https://claude.ai/new) yapıştırın. Claude Türkçe Markdown incelemesi üretir. Yorum bütçesine sığmayan dosyalar bütün olarak çıkarılır ve incelenmeyen dosyalar arasında gösterilir.
+İki API anahtarı da boşsa bot uygun PR'a **Türkçe PR incelemesi — anahtarsız mod** başlıklı bir yorum gönderir ve Action başarıyla tamamlanır. Yorumdaki **Claude istemi (kopyala)** bölümünü açıp istemi [ücretsiz Claude hesabınızda yeni bir sohbete](https://claude.ai/new) yapıştırın. Claude JSON yerine özet, bulgular, sorular ve test önerileri bölümleriyle okunur bir Türkçe Markdown incelemesi üretir. Yorum bütçesine sığmayan dosyalar bütün olarak çıkarılır ve incelenmeyen dosyalar arasında gösterilir.
 
 Yerelde `--istem` ile aynı diff filtrelerinden geçen istemi stdout'a yazdırabilirsiniz. Bu seçenek model API'sini çağırmaz ve `--post` ile birlikte kullanılamaz.
 
