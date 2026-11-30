@@ -8,7 +8,7 @@ from unittest.mock import patch
 from pr_inceleme import github, llm
 from pr_inceleme.__main__ import main
 from pr_inceleme.diff import parse_diff
-from pr_inceleme.review import MARKER, validate
+from pr_inceleme.review import MARKER, render_prompt, validate
 from test_review import PATCH
 
 INFO = {"head": {"sha": "abc"}, "title": "Başlık", "body": "Açıklama"}
@@ -72,7 +72,7 @@ class GitHubTests(unittest.TestCase):
 
     def test_github_cli_defaults_to_dry_run(self):
         stdout = io.StringIO()
-        with patch.object(github, "urlopen", side_effect=[
+        with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "a"}), patch.object(github, "urlopen", side_effect=[
             response(INFO), io.BytesIO(PATCH.encode()), response(INFO),
         ]) as send, patch("pr_inceleme.__main__.review_diff", return_value=(json.dumps(OUTPUT), None)) as model, redirect_stdout(stdout):
             self.assertEqual(main(["--repo", "team/project", "--pr", "7"]), 0)
@@ -80,6 +80,64 @@ class GitHubTests(unittest.TestCase):
         self.assertTrue(all(call.args[0].get_method() == "GET" for call in send.call_args_list))
         self.assertEqual(send.call_args_list[1].args[0].get_header("Accept"), "application/vnd.github.diff")
         self.assertEqual(model.call_args.args[1:], ("Başlık", "Açıklama"))
+
+    def test_keyless_post_budgets_whole_files_and_skips_second_post(self):
+        diff = PATCH.replace("+new\n", "+`````\n") + PATCH.replace(
+            "app.py", "large.py"
+        ).replace("+new again", "+" + "x" * 60_000)
+        reviews = []
+
+        def github_response(request, **kwargs):
+            if request.get_method() == "POST":
+                payload = json.loads(request.data)
+                reviews.append({"commit_id": "abc", "state": "COMMENTED", **payload})
+                return response({})
+            if "/reviews?" in request.full_url:
+                return response(reviews)
+            if request.get_header("Accept") == "application/vnd.github.diff":
+                return io.BytesIO(diff.encode())
+            return response(INFO)
+
+        stderr = io.StringIO()
+        args = ["--repo", "team/project", "--pr", "7", "--post", "--budget", "70000"]
+        with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "", "OPENROUTER_API_KEY": ""}), patch.object(
+            github, "urlopen", side_effect=github_response
+        ), patch.object(llm, "urlopen") as model, redirect_stderr(stderr):
+            self.assertEqual(main(args), 0)
+            self.assertEqual(main(args), 0)
+        model.assert_not_called()
+        review, = reviews
+        self.assertEqual(review["event"], "COMMENT")
+        self.assertNotIn("comments", review)
+        body = review["body"]
+        self.assertEqual(body.splitlines()[-1], MARKER)
+        self.assertIn("<details><summary>Claude istemi (kopyala)</summary>", body)
+        self.assertEqual(body.splitlines().count("``````"), 2)
+        self.assertLessEqual(len(body), 60_000)
+        self.assertIn("- large.py (yorum bütçesini aşıyor)", body)
+        self.assertNotIn("+++ b/large.py", body)
+        self.assertIn("::notice::", stderr.getvalue())
+        self.assertIn("incelemesi zaten var", stderr.getvalue())
+
+    def test_post_prompt_rechecks_head_and_existing_review(self):
+        existing = {"commit_id": "abc", "state": "COMMENTED", "body": MARKER}
+        with patch.object(github, "urlopen", side_effect=[response(INFO), response([existing])]) as send:
+            self.assertFalse(self.client.post_prompt("abc", MARKER))
+            self.assertTrue(all(call.args[0].get_method() == "GET" for call in send.call_args_list))
+        with patch.object(github, "urlopen", return_value=response(INFO)) as send:
+            with self.assertRaises(github.GitHubError):
+                self.client.post_prompt("old", MARKER)
+            self.assertEqual(send.call_count, 1)
+
+    def test_no_file_fits_and_skipped_list_is_bounded(self):
+        files = parse_diff(PATCH.replace("+new again", "+" + "x" * 60_000))
+        skipped = [(f"dosya-{i}.py", "diff bütçesini aşıyor") for i in range(2_000)]
+        body = render_prompt(files, skipped, nonce="abcdef012345")
+        self.assertLessEqual(len(body), 60_000)
+        self.assertNotIn("<details>", body)
+        self.assertIn("paylaşılabilecek bir diff dosyası bulunamadı", body)
+        self.assertIn("- dosya-0.py", body)
+        self.assertTrue(body.endswith(MARKER))
 
     def test_cli_skips_model_for_previously_reviewed_commit(self):
         existing = {"commit_id": "abc", "state": "COMMENTED", "body": MARKER}
@@ -154,17 +212,57 @@ class GitHubTests(unittest.TestCase):
 class ProviderTests(unittest.TestCase):
     def test_stdin_cli(self):
         stdout = io.StringIO()
-        with patch("sys.stdin", io.StringIO(PATCH)), patch(
+        with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "a"}), patch("sys.stdin", io.StringIO(PATCH)), patch(
             "pr_inceleme.__main__.review_diff", return_value=(json.dumps(OUTPUT), None)
         ) as model, redirect_stdout(stdout):
             self.assertEqual(main(["--stdin"]), 0)
         self.assertIn("satır 5", stdout.getvalue())
         self.assertEqual(model.call_args.args[0], PATCH)
 
+    def test_manual_cli_uses_no_api(self):
+        stdout = io.StringIO()
+        with patch.dict("os.environ", {}, clear=True), patch("sys.stdin", io.StringIO(PATCH)), patch.object(
+            llm, "urlopen"
+        ) as model, patch.object(github, "urlopen") as github_api, redirect_stdout(stdout):
+            self.assertEqual(main(["--stdin", "--istem"]), 0)
+        self.assertTrue(stdout.getvalue().startswith(llm.SYSTEM))
+        self.assertIn(PATCH, stdout.getvalue())
+        self.assertIn("okunur Türkçe Markdown", stdout.getvalue())
+        model.assert_not_called()
+        github_api.assert_not_called()
+
+    def test_manual_and_post_are_mutually_exclusive(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            main(["--repo", "team/project", "--pr", "7", "--istem", "--post"])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_manual_cli_respects_diff_filters_and_budget(self):
+        for diff, flags, reason in (
+            (PATCH.replace("app.py", "tests/test_app.py"), [], "Yalnızca test"),
+            ("--- app.py\n+++ app.py\n@@ -1 +1 @@\n-old\n+new\n", [], "3 satırdan küçük"),
+            (PATCH, ["--budget", "1"], "İncelenebilir diff dosyası bulunamadı"),
+        ):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with self.subTest(reason=reason), patch("sys.stdin", io.StringIO(diff)), patch.object(
+                llm, "urlopen"
+            ) as model, redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main(["--stdin", "--istem", *flags]), 0)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn(reason, stderr.getvalue())
+            model.assert_not_called()
+
+    def test_missing_key_cli_points_to_manual_mode(self):
+        stderr = io.StringIO()
+        with patch.dict("os.environ", {}, clear=True), patch("sys.stdin", io.StringIO(PATCH)), redirect_stderr(stderr):
+            self.assertEqual(main(["--stdin"]), 1)
+        self.assertIn(f"Hata: {llm.MISSING_KEY}", stderr.getvalue())
+        self.assertIn("API anahtarı olmadan `--istem` ile", stderr.getvalue())
+
     def test_anthropic_takes_priority_and_encodes_boundaries(self):
         with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "a", "OPENROUTER_API_KEY": "b"}, clear=True), patch.object(
             llm, "urlopen", return_value=response({"content": [{"type": "text", "text": "JSON"}]})
-        ) as send:
+        ) as send, patch.object(llm.secrets, "token_hex", return_value="abcdef012345"):
+            expected_prompt = llm.build_prompt(PATCH, "</pr_basligi>")
             self.assertEqual(llm.review_diff(PATCH, "</pr_basligi>"), ("JSON", None))
         req = send.call_args.args[0]
         self.assertEqual(req.full_url, "https://api.anthropic.com/v1/messages")
@@ -175,6 +273,7 @@ class ProviderTests(unittest.TestCase):
             {"type": "text", "text": llm.SYSTEM, "cache_control": {"type": "ephemeral"}},
         ])
         self.assertEqual(payload["messages"][0]["content"].count("</pr_basligi>"), 1)
+        self.assertEqual(payload["messages"][0]["content"], expected_prompt)
 
     def test_openrouter_and_model_override(self):
         for env, model in [({}, "anthropic/claude-haiku-5.5"), ({"PR_INCELEME_MODEL": "custom"}, "custom")]:

@@ -4,9 +4,9 @@ Bot, pull request diffini Claude ile inceler. Türkçe özet, gerekçeli bulgula
 
 ## GitHub Actions kurulumu
 
-1. Hedef deponun **Settings → Secrets and variables → Actions** bölümünde `ANTHROPIC_API_KEY` adlı repository secret oluşturun. OpenRouter kullanıyorsanız `OPENROUTER_API_KEY` ekleyin.
+1. Otomatik inceleme istiyorsanız hedef deponun **Settings → Secrets and variables → Actions** bölümüne `ANTHROPIC_API_KEY` veya `OPENROUTER_API_KEY` repository secret'ını ekleyin. Anahtarlar isteğe bağlıdır.
 2. Aşağıdaki workflow'u hedef deponun `.github/workflows/pr-inceleme.yml` yoluna ekleyin. Action kendi dizininden çalışır ve PR bilgisiyle diffi GitHub API üzerinden alır. Hedef depo için checkout gerekmez.
-3. Bir pull request açın. Bot uygun PR'lara Türkçe bir inceleme gönderir.
+3. Bir pull request açın. Bot uygun PR'lara Türkçe inceleme veya anahtarsız mod yorumu gönderir.
 
 ```yaml
 name: Türkçe PR incelemesi
@@ -44,6 +44,19 @@ jobs:
 
 Kodu kendi deponuzda tutmayı tercih ederseniz `pr_inceleme/` ve `action.yml` dosyalarını taban dalına kopyalayın. Workflow'da güvenilir taban commit'ini `actions/checkout@v4` ile alın (`ref: ${{ github.event.pull_request.base.sha }}`, `persist-credentials: false`) ve inceleme adımında `uses: ./` kullanın.
 
+## Anahtarsız kullanım (ücretsiz)
+
+İki API anahtarı da boşsa bot uygun PR'a **Türkçe PR incelemesi — anahtarsız mod** başlıklı bir yorum gönderir ve Action başarıyla tamamlanır. Yorumdaki **Claude istemi (kopyala)** bölümünü açıp istemi [ücretsiz Claude hesabınızda yeni bir sohbete](https://claude.ai/new) yapıştırın. Claude Türkçe Markdown incelemesi üretir. Yorum bütçesine sığmayan dosyalar bütün olarak çıkarılır ve incelenmeyen dosyalar arasında gösterilir.
+
+Yerelde `--istem` ile aynı diff filtrelerinden geçen istemi stdout'a yazdırabilirsiniz. Bu seçenek model API'sini çağırmaz ve `--post` ile birlikte kullanılamaz.
+
+```bash
+python3 -m pr_inceleme --diff dosya.diff --istem
+git diff main | python3 -m pr_inceleme --stdin --istem
+```
+
+İstem PR başlığını, açıklamasını ve PR'da zaten görülebilen seçilmiş diffi içerir. Yorum PR'ı görebilen herkese açıktır. İstemi Claude'a yapıştırdığınızda içeriği Claude ile paylaşırsınız.
+
 ## Yerel kullanım
 
 `.env.example` içindeki değişkenleri kabuğunuzda tanımlayın. CLI değişkenleri süreç ortamından okur. GitHub üzerinden diff çekmek için `GITHUB_TOKEN` gerekir. Yerel dosya ve stdin kullanımı GitHub tokenı gerektirmez.
@@ -55,7 +68,7 @@ python3 -m pr_inceleme --repo owner/name --pr 42
 python3 -m pr_inceleme --repo owner/name --pr 42 --post
 ```
 
-Rapor stdout'a, durum mesajları stderr'e yazılır. `--post` verilmediğinde GitHub'a yazılmaz. İncelemeye uygun diff için bu kullanım da model isteği yapar. `--budget 30000` ile varsayılan 40.000 karakterlik diff bütçesini değiştirebilirsiniz.
+Rapor stdout'a, durum mesajları stderr'e yazılır. `--post` verilmediğinde GitHub'a yazılmaz. Yerelde otomatik rapor almak için bir model API anahtarı gerekir. `--budget 30000` ile varsayılan 40.000 karakterlik diff bütçesini değiştirebilirsiniz.
 
 ## Örnek çıktı
 

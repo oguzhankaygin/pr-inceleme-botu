@@ -1,13 +1,15 @@
 """python -m pr_inceleme giriş noktası."""
 
 import argparse
+import os
+import secrets
 import sys
 from pathlib import Path
 
 from .diff import DEFAULT_BUDGET, is_test_doc_or_lock, parse_diff, select_files
 from .github import GitHub, GitHubError
-from .llm import LLMError, review_diff
-from .review import ReviewError, render, validate
+from .llm import LLMError, MISSING_KEY, manual_prompt, review_diff
+from .review import ReviewError, render, render_prompt, validate
 
 
 def main(argv=None):
@@ -17,7 +19,9 @@ def main(argv=None):
     source.add_argument("--stdin", action="store_true")
     source.add_argument("--repo", metavar="OWNER/NAME")
     parser.add_argument("--pr", type=int, metavar="N")
-    parser.add_argument("--post", action="store_true", help="GitHub'a COMMENT incelemesi gönder.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--post", action="store_true", help="GitHub'a COMMENT incelemesi gönder.")
+    mode.add_argument("--istem", action="store_true", help="Claude'a yapıştırılacak istemi yaz.")
     parser.add_argument("--tetikleme", choices=("otomatik", "etiket"), default="otomatik")
     parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET, metavar="KARAKTER")
     args = parser.parse_args(argv)
@@ -65,6 +69,25 @@ def main(argv=None):
             print("Diff 3 satırdan küçük, inceleme atlandı.", file=sys.stderr)
             return 0
         files, skipped = select_files(changes, args.budget)
+        if args.istem:
+            if files:
+                print(manual_prompt("".join(file.patch for file in files), title, description))
+            else:
+                print("İncelenebilir diff dosyası bulunamadı.", file=sys.stderr)
+            return 0
+        if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENROUTER_API_KEY")):
+            if not args.post:
+                raise LLMError(
+                    f"{MISSING_KEY} API anahtarı olmadan `--istem` ile "
+                    "Claude'a yapıştırılacak istemi alabilirsiniz."
+                )
+            body = render_prompt(files, skipped, title, description, nonce=secrets.token_hex(6))
+            if client.post_prompt(sha, body):
+                print("::notice::API anahtarı tanımlı değil. Anahtarsız mod yorumu gönderildi.",
+                      file=sys.stderr)
+            else:
+                print("Bu commit için bot incelemesi zaten var.", file=sys.stderr)
+            return 0
         if files:
             output, cost = review_diff("".join(file.patch for file in files), title, description)
             report = validate(output, files)

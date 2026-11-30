@@ -71,9 +71,19 @@ class GitHub:
                 return False
             page += 1
 
-    def post_review(self, sha, report, skipped):
+    def _check_head(self, sha):
         if self.info()["head"]["sha"] != sha:
             raise GitHubError("PR commit'i inceleme sırasında değişti. Güncel diff ile tekrar deneyin.")
+
+    def post_prompt(self, sha, body):
+        self._check_head(sha)
+        if self.already_reviewed(sha):
+            return False
+        self._request("/reviews", payload={"commit_id": sha, "event": "COMMENT", "body": body})
+        return True
+
+    def post_review(self, sha, report, skipped):
+        self._check_head(sha)
         if self.already_reviewed(sha):
             return False
         comments = inline_comments(report)

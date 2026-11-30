@@ -4,7 +4,10 @@ import html
 import json
 import re
 
+from .llm import manual_prompt
+
 MARKER = "<!-- pr-inceleme-botu -->"
+PROMPT_BODY_LIMIT = 60_000
 NOTE = "Bu otomatik bir incelemedir; onay ekip liderindedir."
 BADGES = {"kritik": "🔴 Kritik", "onemli": "🟠 Önemli", "oneri": "🔵 Öneri"}
 
@@ -122,6 +125,56 @@ def _diagram(links):
     return [*lines, "```"]
 
 
+def _skipped_lines(skipped):
+    return [f"- {_md(path)} ({reason})" for path, reason in skipped]
+
+
+def render_prompt(files, skipped, title="", description="", *, nonce):
+    intro = (
+        "# Türkçe PR incelemesi — anahtarsız mod\n\n"
+        "API anahtarı tanımlı olmadığı için otomatik inceleme yapılmadı. "
+        "Aşağıdaki istemi kopyalayıp [ücretsiz Claude hesabınızda](https://claude.ai/new) "
+        "yeni bir sohbete yapıştırın. Otomatik inceleme için depo ayarlarına "
+        "`ANTHROPIC_API_KEY` veya `OPENROUTER_API_KEY` secret'ı ekleyin "
+        "([README'deki maliyet bölümü](https://github.com/oguzhankaygin/pr-inceleme-botu"
+        "#öğrenciler-için-maliyet), PR başına ≈0,002 $)."
+    )
+    skipped_heading = "\n\n## İncelenmeyen dosyalar\n\n"
+    ending = f"\n\n{MARKER}"
+    omitted = _skipped_lines(skipped)
+    remaining = list(files)
+    while remaining:
+        prompt = manual_prompt("".join(file.patch for file in remaining), title, description,
+                               nonce=nonce)
+        fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", prompt)), default=0))
+        details = (
+            "<details><summary>Claude istemi (kopyala)</summary>\n\n"
+            f"{fence}\n{prompt}\n{fence}\n\n</details>"
+        )
+        listing = skipped_heading + "\n".join(omitted) if omitted else ""
+        body = f"{intro}\n\n{details}{listing}{ending}"
+        if len(body) <= PROMPT_BODY_LIMIT:
+            return body
+        omitted.extend(_skipped_lines([(remaining.pop().path, "yorum bütçesini aşıyor")]))
+
+    body = f"{intro}\n\nYorumda paylaşılabilecek bir diff dosyası bulunamadı."
+    if omitted:
+        body += skipped_heading
+        room = PROMPT_BODY_LIMIT - len(body) - len(ending)
+        listing = "\n".join(omitted)
+        if len(listing) > room:
+            note = "Diğer dosyalar yorum boyutu sınırı nedeniyle listelenemedi."
+            room -= len(note) + 1
+            for line in omitted:
+                if len(line) + 1 > room:
+                    break
+                body += line + "\n"
+                room -= len(line) + 1
+            listing = note
+        body += listing
+    return body + ending
+
+
 def render(report, skipped, include_inline=True, marker=False):
     lines = ["# PR İnceleme Raporu", "", "## Özet", "", _md(report["ozet"]),
              "", "## Değişikliğin akışı", ""]
@@ -137,7 +190,7 @@ def render(report, skipped, include_inline=True, marker=False):
         lines.extend([f"- {_md(item)}" for item in report[key]] or ["- Yok."])
     if skipped:
         lines.extend(["", "## İncelenmeyen dosyalar", ""])
-        lines.extend(f"- {_md(path)} ({reason})" for path, reason in skipped)
+        lines.extend(_skipped_lines(skipped))
     if marker:
         lines.extend(["", MARKER])
     lines.extend(["", NOTE])
