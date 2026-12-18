@@ -44,6 +44,23 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual({k: payload["comments"][0][k] for k in ("path", "line", "side")},
                          {"path": "app.py", "line": 5, "side": "RIGHT"})
 
+    def test_cli_suggestion_mode_and_risk_payload(self):
+        output = {"ozet": "x", "bulgular": [dict(OUTPUT["bulgular"][0], onem="oneri")]}
+        for flags in ([], ["--kucuk-oneriler", "goster"]):
+            calls = [response(INFO), response([]), io.BytesIO(PATCH.replace("+new", "+eval(x)").encode()),
+                     response(INFO), response(INFO), response([]), response({})]
+            with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "a"}), patch.object(
+                github, "urlopen", side_effect=calls
+            ) as send, patch("pr_inceleme.__main__.review_diff",
+                             return_value=(json.dumps(output), None)) as model, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--repo", "team/project", "--pr", "7", "--post", *flags]), 0)
+            payload = json.loads(send.call_args.args[0].data)
+            self.assertTrue(model.call_args.kwargs["risks"])
+            self.assertIn("## İnsan incelemesi gerekli", payload["body"])
+            self.assertEqual("comments" in payload, bool(flags))
+            self.assertEqual("Küçük öneriler (1)" in payload["body"], not flags)
+
     def test_422_moves_inline_findings_to_body(self):
         calls = [response(INFO), response([]), http_error(422),
                  response(INFO), response([]), response({})]

@@ -39,6 +39,7 @@ class FileDiff:
     added: set[int] = field(default_factory=set)
     removed: set[int] = field(default_factory=set)
     binary: bool = False
+    added_lines: dict[int, str] = field(default_factory=dict)
 
     @property
     def path(self):
@@ -83,6 +84,7 @@ def parse_diff(source):
             if line[0] != "-":
                 if line[0] == "+":
                     current.added.add(new_line)
+                    current.added_lines[new_line] = line[1:]
                 new_line += 1
                 new_left -= 1
             continue
@@ -97,6 +99,8 @@ def parse_diff(source):
             current.old_path = _path(line[4:], "a/" if git_header else "")
         elif line.startswith("+++ "):
             current.new_path = _path(line[4:], "b/" if git_header else "")
+        elif git_header and line.startswith("deleted file mode "):
+            current.new_path = None
         elif git_header and line.startswith(("rename from ", "copy from ")):
             current.old_path = _path(line.split(" ", 2)[2])
         elif git_header and line.startswith(("rename to ", "copy to ")):
@@ -127,20 +131,28 @@ def skip_reason(file):
     return None
 
 
-def is_test_doc_or_lock(path):
+def is_test(path):
     file = PurePosixPath(path.lower())
-    directories = set(file.parts[:-1])
-    name = file.name
     return (
-        is_lock(file)
-        or bool(directories & {"test", "tests", "__tests__", "spec", "specs", "doc", "docs"})
-        or file.suffix in {".md", ".rst", ".adoc", ".mdx", ".markdown", ".txt"}
-        or name in {"readme", "license", "changelog", "contributing", "authors", "notice"}
-        or name in {"conftest.py", "pytest.ini"}
-        or name.startswith(("test_", "test."))
-        or file.stem.endswith(("_test", "_tests", "_spec", ".test", ".spec")
-        or PurePosixPath(path).stem.endswith(("Test", "Tests", "Spec")))
+        bool(set(file.parts[:-1]) & {"test", "tests", "__tests__", "spec", "specs"})
+        or file.name in {"conftest.py", "pytest.ini"}
+        or file.name.startswith(("test_", "test."))
+        or file.stem.endswith(("_test", "_tests", "_spec", ".test", ".spec"))
+        or PurePosixPath(path).stem.endswith(("Test", "Tests", "Spec"))
     )
+
+
+def is_doc(path):
+    file = PurePosixPath(path.lower())
+    return (
+        bool(set(file.parts[:-1]) & {"doc", "docs"})
+        or file.suffix in {".md", ".rst", ".adoc", ".mdx", ".markdown", ".txt"}
+        or file.name in {"readme", "license", "changelog", "contributing", "authors", "notice"}
+    )
+
+
+def is_test_doc_or_lock(path):
+    return is_test(path) or is_doc(path) or is_lock(PurePosixPath(path.lower()))
 
 
 def is_lock(path):

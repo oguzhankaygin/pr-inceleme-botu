@@ -9,7 +9,8 @@ from pathlib import Path
 from .diff import DEFAULT_BUDGET, is_test_doc_or_lock, parse_diff, select_files
 from .github import GitHub, GitHubError
 from .llm import LLMError, MISSING_KEY, manual_prompt, review_diff
-from .review import ReviewError, render, render_prompt, validate
+from .review import ReviewError, render, render_prompt, risk_section, validate
+from .risk import risk_signals
 
 
 def main(argv=None):
@@ -23,6 +24,7 @@ def main(argv=None):
     mode.add_argument("--post", action="store_true", help="GitHub'a COMMENT incelemesi gönder.")
     mode.add_argument("--istem", action="store_true", help="Claude'a yapıştırılacak istemi yaz.")
     parser.add_argument("--tetikleme", choices=("otomatik", "etiket"), default="otomatik")
+    parser.add_argument("--kucuk-oneriler", choices=("gizle", "goster"), default="gizle")
     parser.add_argument("--budget", type=int, default=DEFAULT_BUDGET, metavar="KARAKTER")
     args = parser.parse_args(argv)
     if args.repo and (args.pr is None or args.pr <= 0):
@@ -60,18 +62,22 @@ def main(argv=None):
             source_text = args.diff.read_text(encoding="utf-8", errors="replace")
 
         changes = parse_diff(source_text)
+        risks = risk_signals(changes)
         paths = {path for file in changes for path in (file.old_path, file.new_path) if path}
+        skip = None
         if paths and all(is_test_doc_or_lock(path) for path in paths):
-            print("Yalnızca test, doküman veya kilit dosyası değişmiş, inceleme atlandı.",
-                  file=sys.stderr)
-            return 0
-        if sum(len(file.added) + len(file.removed) for file in changes) < 3:
-            print("Diff 3 satırdan küçük, inceleme atlandı.", file=sys.stderr)
+            skip = "Yalnızca test, doküman veya kilit dosyası değişmiş"
+        elif sum(len(file.added) + len(file.removed) for file in changes) < 3:
+            skip = "Diff 3 satırdan küçük"
+        if skip and not risks:
+            print(f"{skip}, inceleme atlandı.", file=sys.stderr)
             return 0
         files, skipped = select_files(changes, args.budget)
         if args.istem:
+            if risks:
+                print(risk_section(risks), end="\n\n")
             if files:
-                print(manual_prompt("".join(file.patch for file in files), title, description))
+                print(manual_prompt("".join(file.patch for file in files), title, description, risks=risks))
             else:
                 print("İncelenebilir diff dosyası bulunamadı.", file=sys.stderr)
             return 0
@@ -81,19 +87,22 @@ def main(argv=None):
                     f"{MISSING_KEY} API anahtarı olmadan `--istem` ile "
                     "Claude'a yapıştırılacak istemi alabilirsiniz."
                 )
-            body = render_prompt(files, skipped, title, description, nonce=secrets.token_hex(6))
+            body = render_prompt(files, skipped, title, description, nonce=secrets.token_hex(6), risks=risks)
             if client.post_prompt(sha, body):
                 print("::notice::API anahtarı tanımlı değil. Anahtarsız mod yorumu gönderildi.",
                       file=sys.stderr)
             else:
                 print("Bu commit için bot incelemesi zaten var.", file=sys.stderr)
             return 0
-        if files:
-            output, cost = review_diff("".join(file.patch for file in files), title, description)
+        if skip:
+            report = validate('{"ozet":"Yalnızca kural tabanlı tarama yapıldı."}', files)
+        elif files:
+            output, cost = review_diff("".join(file.patch for file in files), title, description, risks=risks)
             report = validate(output, files)
             report["cost_usd"] = cost
         else:
             report = validate('{"ozet":"İncelenebilir diff dosyası bulunamadı."}', files)
+        report.update(risks=risks, kucuk_oneriler=args.kucuk_oneriler)
         print(render(report, skipped), end="")
         if args.post:
             if client.post_review(sha, report, skipped):

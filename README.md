@@ -35,11 +35,12 @@ jobs:
           openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }}
           model: ${{ vars.PR_INCELEME_MODEL }}
           tetikleme: otomatik
+          kucuk-oneriler: gizle
 ```
 
 - `tetikleme: otomatik` varsayılandır. PR açıldığında, yeni commit gönderildiğinde, PR yeniden açıldığında veya incelemeye hazır olduğunda bot devreye girer. Yalnızca bu modu kullanacaksanız `labeled` olayını listeden çıkarabilirsiniz.
 - `tetikleme: etiket` seçeneğinde aynı olaylar yalnızca PR'da `claude-inceleme` etiketi varsa inceleme başlatır. Etiketi eklemek de incelemeyi tetikler. Workflow'da `labeled` olayını tutun.
-- Taslak PR'lar, yalnızca test, doküman veya kilit dosyası değişen diff'ler ve eklenen ile silinen satırların toplamı üçten küçük olan diff'ler loga yazılıp atlanır. Aynı commit için mevcut bot yorumu varsa yeni inceleme yapılmaz.
+- Taslak PR'lar her zaman atlanır. Risk sinyali yoksa yalnızca test, doküman veya kilit dosyası değişen diff'ler ve eklenen ile silinen satırların toplamı üçten küçük olan diff'ler loga yazılıp atlanır. Aynı commit için mevcut bot yorumu varsa yeni inceleme yapılmaz.
 - İki anahtar da varsa Anthropic seçilir. Varsayılan model Anthropic'te `claude-haiku-5-5`, OpenRouter'da `anthropic/claude-haiku-5.5`. Modeli değiştirmek için `PR_INCELEME_MODEL` adlı Actions repository variable tanımlayın. [Anthropic model bilgileri](https://platform.claude.com/docs/en/models/haiku-5-5/overview), [OpenRouter model bilgileri](https://openrouter.ai/anthropic/claude-haiku-5.5).
 
 Kodu kendi deponuzda tutmayı tercih ederseniz `pr_inceleme/` ve `action.yml` dosyalarını taban dalına kopyalayın. Workflow'da güvenilir taban commit'ini `actions/checkout@v4` ile alın (`ref: ${{ github.event.pull_request.base.sha }}`, `persist-credentials: false`) ve inceleme adımında `uses: ./` kullanın.
@@ -56,6 +57,23 @@ git diff main | python3 -m pr_inceleme --stdin --istem
 ```
 
 İstem PR başlığını, açıklamasını ve PR'da zaten görülebilen seçilmiş diffi içerir. Yorum PR'ı görebilen herkese açıktır. İstemi Claude'a yapıştırdığınızda içeriği Claude ile paylaşırsınız.
+
+## Risk ayrımı
+
+Bot, dosya seçimi ve bütçe filtresinden önce diffi yerel olarak tarar. Tarama ücretsiz ve deterministiktir. Anahtarsız modda da çalışır. **İnsan incelemesi gerekli** bölümünde diff sırasıyla en fazla 20 sinyal gösterilir. `--istem` bu bölümü istemden önce stdout'a yazar. Normalde boyutu veya dosya türü nedeniyle atlanacak bir PR'da risk varsa bot bunu model çağırmadan bildirir.
+
+- GitHub Actions, Dockerfile, Makefile ve `.sh` betikleri işaretlenir. Buna `docs/` altındaki betikler de dahildir.
+- Bağımlılık listeleri, veritabanı şemaları, SQL dosyaları ve geçişler kontrol edilir.
+- Kimlik doğrulama, yetki ve şifreleme yolları taranır.
+- Gizli bilgi içerebilecek dosyalar ve eklenen anahtar benzeri değerler işaretlenir. `.env.example` ve `.env.sample` adları tek başına uyarı üretmez. İstemde eşleşen satırlar maskelenir.
+- Eklenen satırlarda riskli Python ve JavaScript çağrıları ile metin birleştiren SQL sorguları aranır. Bu kontrol test dosyalarını ve `#`, `//` ile başlayan yorumları atlar.
+- Test ve belgeler dışında bir dosyanın tamamının veya en az 200 satırının silinmesi bildirilir.
+
+Kurallar yanlış pozitif veya yanlış negatif sonuç verebilir. Özellikle birden çok satıra yayılan çağrılar gözden kaçabilir.
+
+## Küçük öneriler
+
+Varsayılan `kucuk-oneriler: gizle` ayarı 🔵 Öneri bulgularını konumlarıyla birlikte **Küçük öneriler** bölümünde katlar. Bu bulgular satır yorumu olarak gönderilmez. Satır yorumlarını açmak için workflow'da `kucuk-oneriler: goster`, CLI'da `--kucuk-oneriler goster` kullanın. Kritik bulgular önemli bulgulardan önce gösterilir.
 
 ## Yerel kullanım
 

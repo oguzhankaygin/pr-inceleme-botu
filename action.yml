@@ -16,6 +16,10 @@ inputs:
     description: Sağlayıcı model kimliği
     required: false
     default: ''
+  kucuk-oneriler:
+    description: Küçük önerileri katla (gizle) veya satır yorumu olarak gönder (goster)
+    required: false
+    default: gizle
   tetikleme:
     description: otomatik veya etiket
     required: false
@@ -31,6 +35,7 @@ runs:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         OPENROUTER_API_KEY: ${{ inputs.openrouter-api-key }}
         PR_INCELEME_MODEL: ${{ inputs.model || env.PR_INCELEME_MODEL }}
+        PR_KUCUK_ONERILER: ${{ inputs.kucuk-oneriler }}
         PR_TETIKLEME: ${{ inputs.tetikleme }}
         PR_EVENT_ACTION: ${{ github.event.action }}
         PR_EVENT_LABEL: ${{ github.event.label.name }}
@@ -51,4 +56,4 @@ runs:
           echo "::notice::Etiket olayı incelemeyi tetiklemedi."
           exit 0
         fi
-        python3 -m pr_inceleme --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --post --tetikleme "$PR_TETIKLEME"
+        python3 -m pr_inceleme --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --post --tetikleme "$PR_TETIKLEME" --kucuk-oneriler "$PR_KUCUK_ONERILER"

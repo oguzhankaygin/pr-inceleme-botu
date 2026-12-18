@@ -5,6 +5,7 @@ import json
 import re
 
 from .llm import manual_prompt
+from .risk import redact, risk_signals
 
 MARKER = "<!-- pr-inceleme-botu -->"
 PROMPT_BODY_LIMIT = 60_000
@@ -129,7 +130,22 @@ def _skipped_lines(skipped):
     return [f"- {_md(path)} ({reason})" for path, reason in skipped]
 
 
-def render_prompt(files, skipped, title="", description="", *, nonce):
+def risk_section(risks):
+    if not risks:
+        return ""
+    lines = ["## İnsan incelemesi gerekli", ""]
+    for risk in risks:
+        path = redact(risk["dosya"])
+        # Aşırı uzun yollar diğer sinyalleri yorum bütçesinden çıkarmasın.
+        if len(path) > 400:
+            path = path[:199] + "…" + path[-200:]
+        lines.append(f"- ⚠️ {_md(path)} — {risk['neden']}")
+    return "\n".join(lines)
+
+
+def render_prompt(files, skipped, title="", description="", *, nonce, risks=None):
+    if risks is None:
+        risks = risk_signals(files)
     intro = (
         "# Türkçe PR incelemesi — anahtarsız mod\n\n"
         "API anahtarı tanımlı olmadığı için otomatik inceleme yapılmadı. "
@@ -139,13 +155,15 @@ def render_prompt(files, skipped, title="", description="", *, nonce):
         "([README'deki maliyet bölümü](https://github.com/oguzhankaygin/pr-inceleme-botu"
         "#öğrenciler-için-maliyet), PR başına ≈0,002 $)."
     )
+    if risks:
+        intro += "\n\n" + risk_section(risks)
     skipped_heading = "\n\n## İncelenmeyen dosyalar\n\n"
     ending = f"\n\n{MARKER}"
     omitted = _skipped_lines(skipped)
     remaining = list(files)
     while remaining:
         prompt = manual_prompt("".join(file.patch for file in remaining), title, description,
-                               nonce=nonce)
+                               nonce=nonce, risks=risks)
         fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", prompt)), default=0))
         details = (
             "<details><summary>Claude istemi (kopyala)</summary>\n\n"
@@ -175,31 +193,63 @@ def render_prompt(files, skipped, title="", description="", *, nonce):
     return body + ending
 
 
-def render(report, skipped, include_inline=True, marker=False):
-    lines = ["# PR İnceleme Raporu", "", "## Özet", "", _md(report["ozet"]),
-             "", "## Değişikliğin akışı", ""]
+def _ordered(report):
+    return sorted(report["bulgular"], key=lambda item: ("kritik", "onemli", "oneri").index(item["onem"]))
+
+
+def render(report, skipped, include_inline=True, marker=False, *, risks=None, kucuk_oneriler=None):
+    risks = report.get("risks") if risks is None else risks
+    mode = kucuk_oneriler or report.get("kucuk_oneriler", "gizle")
+    lines = ["# PR İnceleme Raporu", "", "## Özet", "", _md(report["ozet"])]
+    if risks:
+        lines.extend(["", risk_section(risks)])
+    lines.extend(["", "## Değişikliğin akışı", ""])
     lines.extend([f"- {_md(item)}" for item in report["akis"]] or ["- Akış bilgisi yok."])
     lines.extend(_diagram(report["iliski"]))
     lines.extend(["", "## Bulgular", ""])
-    findings = [item for item in report["bulgular"] if include_inline or item["satir"] is None]
-    lines.extend(["\n\n".join(_finding(item) for item in findings)] if findings else [
-        "Satır bulguları diff üzerinde yer alıyor." if report["bulgular"] else "Bulgu yok."
-    ])
+    findings, small = [], []
+    for item in _ordered(report):
+        if mode == "gizle" and item["onem"] == "oneri":
+            small.append(_finding(item))
+        elif include_inline or item["satir"] is None:
+            findings.append(_finding(item))
+    if findings:
+        lines.append("\n\n".join(findings))
+    elif len(report["bulgular"]) > len(small):
+        lines.append("Satır bulguları diff üzerinde yer alıyor.")
+    elif not small:
+        lines.append("Bulgu yok.")
+    if small:
+        lines.extend(["", f"<details><summary>Küçük öneriler ({len(small)})</summary>",
+                      "", "\n\n".join(small), "", "</details>"])
     for title, key in (("Sorular", "sorular"), ("Test önerileri", "test_onerileri")):
         lines.extend(["", f"## {title}", ""])
         lines.extend([f"- {_md(item)}" for item in report[key]] or ["- Yok."])
     if skipped:
         lines.extend(["", "## İncelenmeyen dosyalar", ""])
         lines.extend(_skipped_lines(skipped))
+    footer = []
     if marker:
-        lines.extend(["", MARKER])
-    lines.extend(["", NOTE])
+        footer.extend(["", MARKER])
+    footer.extend(["", NOTE])
     if (cost := report.get("cost_usd")) is not None:
-        lines.extend(["", f"_Tahmini model maliyeti · {cost:.6f} USD_"])
-    return "\n".join([*lines, ""])
+        footer.extend(["", f"_Tahmini model maliyeti · {cost:.6f} USD_"])
+    ending = "\n".join(["", *footer, ""])
+    body = "\n".join(lines)
+    if len(body) + len(ending) > PROMPT_BODY_LIMIT:
+        note = "\n\nRapor yorum boyutu sınırı nedeniyle kısaltıldı."
+        close = "\n\n</details>"
+        room = PROMPT_BODY_LIMIT - len(ending) - len(note) - len(close)
+        body = body[:room].rsplit("\n", 1)[0]
+        if body.rfind("<details>") > body.rfind("</details>"):
+            body += close
+        body += note
+    return body + ending
 
 
-def inline_comments(report):
+def inline_comments(report, *, kucuk_oneriler=None):
+    mode = kucuk_oneriler or report.get("kucuk_oneriler", "gizle")
     return [{"path": item["dosya"], "line": item["satir"], "side": "RIGHT",
              "body": _finding(item, location=False)}
-            for item in report["bulgular"] if item["satir"] is not None]
+            for item in _ordered(report) if item["satir"] is not None
+            and (mode == "goster" or item["onem"] != "oneri")]
